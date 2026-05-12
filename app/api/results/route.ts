@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { ListObjectsV2Command } from "@aws-sdk/client-s3";
+import { HeadObjectCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { s3Client, requireBucket } from "@/lib/aws";
 import pool, { ensureMigrations } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+type ResultObj = { key: string; size: number; last_modified: string | null };
 
 export async function GET(req: NextRequest) {
   await ensureMigrations();
@@ -19,28 +21,57 @@ export async function GET(req: NextRequest) {
     .map((o) => ({ key: o.Key!, size: o.Size ?? 0, last_modified: o.LastModified?.toISOString() ?? null }))
     .sort((a, b) => ((a.last_modified ?? "") < (b.last_modified ?? "") ? 1 : -1));
 
-  if (objects.length) {
-    const keys = objects.map((o) => o.key);
-    const emptyKeys = objects.filter((o) => o.size === 0).map((o) => o.key);
+  const objectByKey = new Map(objects.map((o) => [o.key, o]));
+  const { rows: runningJobs } = await pool.query(
+    `SELECT output_key FROM googlemapscrapejobs WHERE status = 'running'`
+  );
 
-    // Mark done jobs
-    const { rowCount } = await pool.query(
-      `UPDATE googlemapscrapejobs SET status = 'done'
-       WHERE status = 'running' AND output_key = ANY($1)`,
-      [keys]
-    );
+  // ListObjectsV2 returns lexicographic pages, not the latest objects. Check
+  // running output keys directly so a large bucket cannot hide job completion.
+  for (const job of runningJobs as { output_key: string }[]) {
+    if (objectByKey.has(job.output_key)) continue;
+    try {
+      const head = await s3Client.send(
+        new HeadObjectCommand({ Bucket: bucket, Key: job.output_key })
+      );
+      objectByKey.set(job.output_key, {
+        key: job.output_key,
+        size: head.ContentLength ?? 0,
+        last_modified: head.LastModified?.toISOString() ?? null,
+      });
+    } catch {}
+  }
 
-    // Mark 0-byte as error
+  const completedRunningObjects = (runningJobs as { output_key: string }[])
+    .map((job) => objectByKey.get(job.output_key))
+    .filter((o): o is ResultObj => Boolean(o));
+
+  if (completedRunningObjects.length) {
+    const doneKeys = completedRunningObjects.filter((o) => o.size > 0).map((o) => o.key);
+    const emptyKeys = completedRunningObjects.filter((o) => o.size === 0).map((o) => o.key);
+
+    let completedCount = 0;
+
+    if (doneKeys.length) {
+      const { rowCount } = await pool.query(
+        `UPDATE googlemapscrapejobs SET status = 'done'
+         WHERE status = 'running' AND output_key = ANY($1)`,
+        [doneKeys]
+      );
+      completedCount += rowCount ?? 0;
+    }
+
     if (emptyKeys.length) {
-      await pool.query(
+      const { rowCount } = await pool.query(
         `UPDATE googlemapscrapejobs SET status = 'error', error = 'Lambda produced empty output (possible OOM or scrape failure)'
-         WHERE output_key = ANY($1) AND status NOT IN ('error', 'queued')`,
+         WHERE output_key = ANY($1) AND status = 'running'`,
         [emptyKeys]
       );
+      completedCount += rowCount ?? 0;
     }
 
     // If any job just finished, set a 2-min cooldown on queued jobs (forces Lambda container recycle)
-    if ((rowCount ?? 0) > 0) {
+    if (completedCount > 0) {
       await pool.query(
         `UPDATE googlemapscrapejobs SET next_dispatch_after = NOW() + INTERVAL '2 minutes'
          WHERE status = 'queued'`

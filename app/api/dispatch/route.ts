@@ -63,7 +63,12 @@ export async function POST() {
     const job = queued[0];
 
     await client.query(
-      "UPDATE googlemapscrapejobs SET status = 'running', dispatched_at = NOW() WHERE id = $1",
+      `UPDATE googlemapscrapejobs
+       SET status = 'running',
+           dispatched_at = NOW(),
+           next_dispatch_after = NULL,
+           error = NULL
+       WHERE id = $1`,
       [job.id]
     );
 
@@ -82,6 +87,7 @@ export async function POST() {
       await pool.query(
         `UPDATE googlemapscrapejobs
          SET status = 'queued', dispatched_at = NULL,
+             next_dispatch_after = NOW() + INTERVAL '1 minute',
              error = $2
          WHERE id = $1 AND status = 'running'`,
         [job.id, `lambda invoke failed: ${invokeErr instanceof Error ? invokeErr.message : String(invokeErr)}`]

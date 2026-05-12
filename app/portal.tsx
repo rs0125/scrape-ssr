@@ -66,7 +66,7 @@ export default function Portal({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ keywords, depth: 1, concurrency: 1, language: "en", extra_reviews: false }),
       });
-      const data = await r.json();
+      const data = await readJsonResponse(r);
       if (!r.ok) throw new Error(data.error || "failed");
       setKeywords("");
       fetchJobs();
@@ -158,11 +158,34 @@ export default function Portal({
   );
 }
 
+async function readJsonResponse(res: Response): Promise<{ error?: string }> {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { error: text.slice(0, 300) };
+  }
+}
+
 function StatusBadge({ job }: { job: EnrichedJob }) {
   const { status, error, next_dispatch_after } = job;
   if (status === "queued" && next_dispatch_after && new Date(next_dispatch_after) > new Date()) {
     const secs = Math.max(0, Math.ceil((new Date(next_dispatch_after).getTime() - Date.now()) / 1000));
-    return <span className="badge queued">cooling down ({secs}s)</span>;
+    return (
+      <>
+        <span className="badge queued">cooling down ({secs}s)</span>
+        {error && <div className="queue-error" title={error}>{error}</div>}
+      </>
+    );
+  }
+  if (status === "queued" && error) {
+    return (
+      <>
+        <span className="badge error">dispatch failed</span>
+        <div className="queue-error" title={error}>{error}</div>
+      </>
+    );
   }
   const map: Record<string, { cls: string; label: string }> = {
     queued:  { cls: "queued",  label: "queued" },

@@ -126,6 +126,15 @@ button.primary:disabled { opacity: 0.4; cursor: not-allowed; }
 .badge.running { background: #fef3e2; color: #a06000; }
 .badge.done    { background: #edf7ef; color: var(--success); }
 .badge.error   { background: #fdecea; color: var(--error); }
+.queue-error {
+  margin-top: 4px;
+  max-width: 320px;
+  color: var(--error);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* Main */
 .main {

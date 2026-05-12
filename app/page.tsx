@@ -14,7 +14,7 @@ export default async function Page() {
     const b = requireBucket();
     bucket = b;
     const [jobsRes, s3Res] = await Promise.all([
-      pool.query("SELECT id, keywords, output_key, status, error, created_at FROM googlemapscrapejobs ORDER BY created_at DESC LIMIT 100"),
+      pool.query("SELECT id, keywords, output_key, status, error, created_at, next_dispatch_after FROM googlemapscrapejobs ORDER BY created_at DESC LIMIT 100"),
       s3Client.send(new ListObjectsV2Command({ Bucket: b, MaxKeys: 1000 })),
     ]);
     jobs = jobsRes.rows;
